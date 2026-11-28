@@ -1,6 +1,6 @@
 {
-  "name": "BillMe",
-  "short_name": "BillMe",
+  "name": "Recbill",
+  "short_name": "Recbill",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#edf3f8",

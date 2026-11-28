@@ -49,8 +49,50 @@ export interface InvoiceDraft {
   amountPaidMinor: number
 }
 
+export type InvoiceStatus =
+  | 'Draft'
+  | 'Sent'
+  | 'Partially Paid'
+  | 'Paid'
+  | 'Overdue'
+
+export interface PaymentRecord {
+  id: string
+  paymentDate: string
+  method: 'cash' | 'bank_transfer' | 'card' | 'mobile_money' | 'other'
+  amountMinor: number
+  reference: string
+}
+
+export interface InvoiceRecord extends InvoiceDraft {
+  createdAt: string
+  updatedAt: string
+  payments: PaymentRecord[]
+  manualStatus: 'Draft' | 'Sent'
+}
+
+export interface ReceiptRecord {
+  id: string
+  number: string
+  invoiceId: string
+  invoiceNumber: string
+  currency: CurrencyCode
+  paymentId: string
+  paymentDate: string
+  paymentMethod: PaymentRecord['method']
+  paidAmountMinor: number
+  cumulativePaidMinor: number
+  remainingBalanceMinor: number
+  reference: string
+  createdAt: string
+}
+
 export interface AppState {
   business: BusinessProfile
-  invoice: InvoiceDraft
+  invoices: InvoiceRecord[]
+  receipts: ReceiptRecord[]
+  activeInvoiceId: string
+  nextInvoiceSeq: number
+  nextReceiptSeq: number
   hasSeenNotice: boolean
 }

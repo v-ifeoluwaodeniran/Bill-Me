@@ -1,4 +1,4 @@
-const DB_NAME = 'billme-db'
+const DB_NAME = 'recbill-db'
 const DB_VERSION = 1
 const STORE_NAME = 'app'
 

@@ -8,22 +8,82 @@ import {
   parseMinorUnitsFromInput,
 } from './lib/money'
 import {
-  blankInvoice,
   clampCurrency,
+  createInitialState,
+  invoiceNumberFromSeq,
+  nowIso,
+  receiptNumberFromSeq,
+  sanitizeAppState,
   sanitizeBusinessProfile,
-  sanitizeInvoiceDraft,
+  sanitizeInvoiceRecord,
   type AppState,
   type InvoiceLine,
 } from './lib/validate'
+import type { InvoiceRecord, InvoiceStatus, PaymentRecord } from './types'
+
+const getInvoiceStatus = (invoice: InvoiceRecord): InvoiceStatus => {
+  const totals = calculateInvoiceTotals(invoice)
+  if (totals.balanceDueMinor <= 0) {
+    return 'Paid'
+  }
+
+  if (invoice.amountPaidMinor > 0) {
+    return 'Partially Paid'
+  }
+
+  const today = new Date()
+  const due = new Date(`${invoice.dueDate}T00:00:00Z`)
+  if (!Number.isNaN(due.valueOf()) && due < today && invoice.manualStatus === 'Sent') {
+    return 'Overdue'
+  }
+
+  return invoice.manualStatus
+}
+
+const PAYMENT_METHOD_OPTIONS: Array<{
+  value: PaymentRecord['method']
+  label: string
+}> = [
+  { value: 'cash', label: 'Cash' },
+  { value: 'bank_transfer', label: 'Bank Transfer' },
+  { value: 'card', label: 'Card' },
+  { value: 'mobile_money', label: 'Mobile Money' },
+  { value: 'other', label: 'Other' },
+]
 
 function App() {
-  const [state, setState] = useState<AppState>({
-    business: DEFAULT_BUSINESS_PROFILE,
-    invoice: blankInvoice(DEFAULT_BUSINESS_PROFILE.currency),
-    hasSeenNotice: false,
-  })
+  const [state, setState] = useState<AppState>(createInitialState(DEFAULT_BUSINESS_PROFILE))
   const [isSaving, setIsSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'All' | InvoiceStatus>('All')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
+  const [paymentAmountInput, setPaymentAmountInput] = useState('')
+  const [paymentMethod, setPaymentMethod] = useState<PaymentRecord['method']>('bank_transfer')
+  const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [paymentReference, setPaymentReference] = useState('')
+  const [paymentIntent, setPaymentIntent] = useState<'deposit' | 'full' | null>(null)
+  const [formError, setFormError] = useState<string | null>(null)
+  const [lineDrafts, setLineDrafts] = useState<Record<string, { quantity?: string; amount?: string }>>({})
+  const [printTarget, setPrintTarget] = useState<
+    | { kind: 'invoice'; id: string }
+    | { kind: 'receipt'; id: string }
+    | null
+  >(null)
+
+  const productSuggestions = useMemo(() => {
+    const names = new Set<string>()
+    for (const invoice of state.invoices) {
+      for (const line of invoice.lines) {
+        const name = line.description.trim()
+        if (name.length > 0) {
+          names.add(name)
+        }
+      }
+    }
+    return Array.from(names).slice(0, 80)
+  }, [state.invoices])
 
   useEffect(() => {
     let isMounted = true
@@ -34,11 +94,7 @@ function App() {
           return
         }
 
-        setState({
-          business: sanitizeBusinessProfile(saved.business),
-          invoice: sanitizeInvoiceDraft(saved.invoice),
-          hasSeenNotice: Boolean(saved.hasSeenNotice),
-        })
+        setState(sanitizeAppState(saved))
       })
       .catch(() => {
         if (isMounted) {
@@ -51,9 +107,26 @@ function App() {
     }
   }, [])
 
+  useEffect(() => {
+    const onAfterPrint = () => {
+      setPrintTarget(null)
+    }
+    window.addEventListener('afterprint', onAfterPrint)
+    return () => {
+      window.removeEventListener('afterprint', onAfterPrint)
+    }
+  }, [])
+
+  const activeInvoice = useMemo(() => {
+    return (
+      state.invoices.find((invoice) => invoice.id === state.activeInvoiceId) ||
+      state.invoices[0]
+    )
+  }, [state.invoices, state.activeInvoiceId])
+
   const totals = useMemo(() => {
-    return calculateInvoiceTotals(state.invoice)
-  }, [state.invoice])
+    return calculateInvoiceTotals(activeInvoice)
+  }, [activeInvoice])
 
   const updateAndSave = async (next: AppState): Promise<void> => {
     setState(next)
@@ -76,14 +149,28 @@ function App() {
     void updateAndSave(next)
   }
 
-  const updateInvoiceField = (field: keyof AppState['invoice'], value: string) => {
-    const nextInvoice = sanitizeInvoiceDraft({ ...state.invoice, [field]: value })
-    const next = { ...state, invoice: nextInvoice }
+  const updateInvoiceRecord = (updater: (invoice: InvoiceRecord) => InvoiceRecord): void => {
+    const nextInvoices = state.invoices.map((invoice) => {
+      if (invoice.id !== activeInvoice.id) {
+        return invoice
+      }
+
+      const updated = sanitizeInvoiceRecord(updater(invoice))
+      return {
+        ...updated,
+        updatedAt: nowIso(),
+      }
+    })
+    const next = { ...state, invoices: nextInvoices }
     void updateAndSave(next)
   }
 
+  const updateInvoiceField = (field: keyof InvoiceRecord, value: string) => {
+    updateInvoiceRecord((invoice) => ({ ...invoice, [field]: value }))
+  }
+
   const updateLine = (lineId: string, field: keyof InvoiceLine, value: string): void => {
-    const nextLines = state.invoice.lines.map((line) => {
+    const nextLines = activeInvoice.lines.map((line) => {
       if (line.id !== lineId) {
         return line
       }
@@ -109,54 +196,374 @@ function App() {
       }
     })
 
-    const next = {
-      ...state,
-      invoice: sanitizeInvoiceDraft({
-        ...state.invoice,
-        lines: nextLines,
-      }),
+    updateInvoiceRecord((invoice) => ({ ...invoice, lines: nextLines }))
+  }
+
+  const setLineDraft = (lineId: string, field: 'quantity' | 'amount', value: string): void => {
+    setLineDrafts((prev) => ({
+      ...prev,
+      [lineId]: {
+        ...prev[lineId],
+        [field]: value,
+      },
+    }))
+  }
+
+  const commitLineDraft = (lineId: string, field: 'quantity' | 'amount'): void => {
+    const draft = lineDrafts[lineId]?.[field] ?? ''
+    if (field === 'quantity') {
+      updateLine(lineId, 'quantity', draft)
+    } else {
+      updateLine(lineId, 'unitPriceMinor', draft)
     }
-    void updateAndSave(next)
+
+    setLineDrafts((prev) => {
+      const current = prev[lineId]
+      if (!current) {
+        return prev
+      }
+      const nextEntry = { ...current }
+      delete nextEntry[field]
+      if (Object.keys(nextEntry).length === 0) {
+        const next = { ...prev }
+        delete next[lineId]
+        return next
+      }
+      return {
+        ...prev,
+        [lineId]: nextEntry,
+      }
+    })
   }
 
   const addLine = (): void => {
-    if (state.invoice.lines.length >= 200) {
+    if (activeInvoice.lines.length >= 200) {
       return
     }
-
-    const next = {
-      ...state,
-      invoice: sanitizeInvoiceDraft({
-        ...state.invoice,
-        lines: [
-          ...state.invoice.lines,
-          { id: crypto.randomUUID(), description: '', quantity: 1, unitPriceMinor: 0 },
-        ],
-      }),
-    }
-    void updateAndSave(next)
+    updateInvoiceRecord((invoice) => ({
+      ...invoice,
+      lines: [
+        ...invoice.lines,
+        { id: crypto.randomUUID(), description: '', quantity: 1, unitPriceMinor: 0 },
+      ],
+    }))
   }
 
   const removeLine = (lineId: string): void => {
-    if (state.invoice.lines.length <= 1) {
+    if (activeInvoice.lines.length <= 1) {
+      return
+    }
+
+    updateInvoiceRecord((invoice) => ({
+      ...invoice,
+      lines: invoice.lines.filter((line) => line.id !== lineId),
+    }))
+  }
+
+  const createInvoice = (): void => {
+    const number = invoiceNumberFromSeq(state.business.invoicePrefix, state.nextInvoiceSeq)
+    const newInvoice = sanitizeInvoiceRecord({
+      ...activeInvoice,
+      id: crypto.randomUUID(),
+      number,
+      issueDate: new Date().toISOString().slice(0, 10),
+      dueDate: new Date().toISOString().slice(0, 10),
+      amountPaidMinor: 0,
+      payments: [],
+      manualStatus: 'Draft',
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+      customerName: '',
+      customerAddress: '',
+      customerEmail: '',
+      customerPhone: '',
+      notes: '',
+    })
+
+    const next = {
+      ...state,
+      invoices: [newInvoice, ...state.invoices],
+      activeInvoiceId: newInvoice.id,
+      nextInvoiceSeq: state.nextInvoiceSeq + 1,
+    }
+    void updateAndSave(next)
+  }
+
+  const duplicateInvoice = (): void => {
+    const number = invoiceNumberFromSeq(state.business.invoicePrefix, state.nextInvoiceSeq)
+    const copy = sanitizeInvoiceRecord({
+      ...activeInvoice,
+      id: crypto.randomUUID(),
+      number,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+      amountPaidMinor: 0,
+      payments: [],
+      manualStatus: 'Draft',
+    })
+    const next = {
+      ...state,
+      invoices: [copy, ...state.invoices],
+      activeInvoiceId: copy.id,
+      nextInvoiceSeq: state.nextInvoiceSeq + 1,
+    }
+    void updateAndSave(next)
+  }
+
+  const deleteInvoice = (): void => {
+    deleteInvoiceById(activeInvoice.id)
+  }
+
+  const deleteInvoiceById = (invoiceId: string): void => {
+    const target = state.invoices.find((invoice) => invoice.id === invoiceId)
+    if (!target) {
+      return
+    }
+    const confirmed = window.confirm(`Delete invoice ${target.number}? This cannot be undone.`)
+    if (!confirmed) {
+      return
+    }
+
+    const kept = state.invoices.filter((invoice) => invoice.id !== invoiceId)
+    if (kept.length === 0) {
+      const replacement = sanitizeInvoiceRecord({
+        ...createInitialState(state.business).invoices[0],
+        id: crypto.randomUUID(),
+        number: invoiceNumberFromSeq(state.business.invoicePrefix, state.nextInvoiceSeq),
+        currency: state.business.currency,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      })
+
+      const reset = {
+        ...state,
+        invoices: [replacement],
+        receipts: [],
+        activeInvoiceId: replacement.id,
+        nextInvoiceSeq: state.nextInvoiceSeq + 1,
+      }
+      void updateAndSave(reset)
       return
     }
 
     const next = {
       ...state,
-      invoice: sanitizeInvoiceDraft({
-        ...state.invoice,
-        lines: state.invoice.lines.filter((line) => line.id !== lineId),
-      }),
+      invoices: kept,
+      receipts: state.receipts.filter((receipt) => receipt.invoiceId !== invoiceId),
+      activeInvoiceId:
+        state.activeInvoiceId === invoiceId ? kept[0].id : state.activeInvoiceId,
     }
     void updateAndSave(next)
   }
 
+  const deleteReceiptById = (receiptId: string): void => {
+    const target = state.receipts.find((receipt) => receipt.id === receiptId)
+    if (!target) {
+      return
+    }
+
+    const confirmed = window.confirm(`Delete receipt ${target.number}?`)
+    if (!confirmed) {
+      return
+    }
+
+    const next = {
+      ...state,
+      receipts: state.receipts.filter((receipt) => receipt.id !== receiptId),
+    }
+    void updateAndSave(next)
+  }
+
+  const recordPayment = (): void => {
+    setFormError(null)
+
+    if (
+      state.business.name.trim().length === 0 ||
+      state.business.email.trim().length === 0 ||
+      activeInvoice.customerName.trim().length === 0 ||
+      activeInvoice.customerEmail.trim().length === 0
+    ) {
+      setFormError('Business name, business email, customer name, and customer email are required.')
+      return
+    }
+
+    if (!paymentIntent) {
+      setFormError('Pick either Deposit or Full Payment before recording payment.')
+      return
+    }
+
+    const amountMinor = parseMinorUnitsFromInput(paymentAmountInput)
+    if (amountMinor <= 0) {
+      setFormError('Payment amount must be greater than zero.')
+      return
+    }
+
+    const payment: PaymentRecord = {
+      id: crypto.randomUUID(),
+      paymentDate,
+      method: paymentMethod,
+      amountMinor,
+      reference: paymentReference.slice(0, 200),
+    }
+
+    const invoiceTotals = calculateInvoiceTotals(activeInvoice)
+    const paidSoFar = activeInvoice.amountPaidMinor + amountMinor
+    const cumulativePaidMinor = Math.min(paidSoFar, invoiceTotals.totalMinor)
+    const remainingBalanceMinor = Math.max(0, invoiceTotals.totalMinor - cumulativePaidMinor)
+    const receiptNumber = receiptNumberFromSeq(
+      state.business.receiptPrefix,
+      state.nextReceiptSeq,
+    )
+
+    const receipt = {
+      id: crypto.randomUUID(),
+      number: receiptNumber,
+      invoiceId: activeInvoice.id,
+      invoiceNumber: activeInvoice.number,
+      currency: activeInvoice.currency,
+      paymentId: payment.id,
+      paymentDate: payment.paymentDate,
+      paymentMethod: payment.method,
+      paidAmountMinor: amountMinor,
+      cumulativePaidMinor,
+      remainingBalanceMinor,
+      reference: payment.reference,
+      createdAt: nowIso(),
+    }
+
+    const nextInvoices = state.invoices.map((invoice) => {
+      if (invoice.id !== activeInvoice.id) {
+        return invoice
+      }
+
+      return sanitizeInvoiceRecord({
+        ...invoice,
+        amountPaidMinor: cumulativePaidMinor,
+        payments: [...invoice.payments, payment],
+        updatedAt: nowIso(),
+      })
+    })
+
+    const next = {
+      ...state,
+      invoices: nextInvoices,
+      receipts: [receipt, ...state.receipts],
+      nextReceiptSeq: state.nextReceiptSeq + 1,
+    }
+    setPaymentAmountInput('0')
+    setPaymentReference('')
+    setPaymentIntent(null)
+    void updateAndSave(next)
+  }
+
+  const filteredInvoices = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return state.invoices.filter((invoice) => {
+      const status = getInvoiceStatus(invoice)
+      const searchable = `${invoice.number} ${invoice.customerName}`.toLowerCase()
+      const issue = new Date(`${invoice.issueDate}T00:00:00Z`).valueOf()
+      const from = dateFrom ? new Date(`${dateFrom}T00:00:00Z`).valueOf() : Number.NEGATIVE_INFINITY
+      const to = dateTo ? new Date(`${dateTo}T23:59:59Z`).valueOf() : Number.POSITIVE_INFINITY
+
+      return (
+        (q.length === 0 || searchable.includes(q)) &&
+        (statusFilter === 'All' || status === statusFilter) &&
+        issue >= from &&
+        issue <= to
+      )
+    })
+  }, [state.invoices, search, statusFilter, dateFrom, dateTo])
+
+  const summary = useMemo(() => {
+    const now = new Date()
+    const month = now.getUTCMonth()
+    const year = now.getUTCFullYear()
+
+    let outstandingMinor = 0
+    let overdueMinor = 0
+    let paidThisMonthMinor = 0
+
+    for (const invoice of state.invoices) {
+      const invoiceTotals = calculateInvoiceTotals(invoice)
+      const status = getInvoiceStatus(invoice)
+      outstandingMinor += invoiceTotals.balanceDueMinor
+      if (status === 'Overdue') {
+        overdueMinor += invoiceTotals.balanceDueMinor
+      }
+
+      for (const payment of invoice.payments) {
+        const paidDate = new Date(`${payment.paymentDate}T00:00:00Z`)
+        if (
+          paidDate.getUTCMonth() === month &&
+          paidDate.getUTCFullYear() === year
+        ) {
+          paidThisMonthMinor += payment.amountMinor
+        }
+      }
+    }
+
+    return {
+      outstandingMinor,
+      overdueMinor,
+      paidThisMonthMinor,
+    }
+  }, [state.invoices])
+
+  const printableInvoice = useMemo(() => {
+    if (!printTarget || printTarget.kind !== 'invoice') {
+      return null
+    }
+    return state.invoices.find((invoice) => invoice.id === printTarget.id) || null
+  }, [printTarget, state.invoices])
+
+  const printableReceipt = useMemo(() => {
+    if (!printTarget || printTarget.kind !== 'receipt') {
+      return null
+    }
+    return state.receipts.find((receipt) => receipt.id === printTarget.id) || null
+  }, [printTarget, state.receipts])
+
+  const printableReceiptInvoice = useMemo(() => {
+    if (!printableReceipt) {
+      return null
+    }
+    return state.invoices.find((invoice) => invoice.id === printableReceipt.invoiceId) || null
+  }, [printableReceipt, state.invoices])
+
+  const startPrint = (target: { kind: 'invoice'; id: string } | { kind: 'receipt'; id: string }) => {
+    setPrintTarget(target)
+    window.setTimeout(() => {
+      window.print()
+    }, 80)
+  }
+
+  const openInvoiceForEditing = (invoiceId: string): void => {
+    setState((prev) => ({ ...prev, activeInvoiceId: invoiceId }))
+    window.setTimeout(() => {
+      document.getElementById('invoice-editor')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      })
+    }, 20)
+  }
+
+  const setPaymentPreset = (preset: 'deposit' | 'full'): void => {
+    setPaymentIntent(preset)
+    setFormError(null)
+
+    if (preset === 'full') {
+      setPaymentAmountInput((totals.balanceDueMinor / 100).toFixed(2))
+      return
+    }
+
+    setPaymentAmountInput('')
+  }
+
   return (
-    <main className="layout">
+    <main className="layout theme-tech-neon">
       <header className="topbar">
         <div>
-          <h1>BillMe</h1>
+          <h1>Recbill</h1>
           <p className="subtitle">Local-only invoice builder with secure defaults.</p>
         </div>
         <div className="status-pill" aria-live="polite">
@@ -179,26 +586,29 @@ function App() {
       ) : null}
 
       {saveError ? <p className="error-text">{saveError}</p> : null}
+      {formError ? <p className="error-text">{formError}</p> : null}
 
       <section className="workspace">
-        <form className="panel" onSubmit={(event) => event.preventDefault()}>
+        <form id="invoice-editor" className="panel" onSubmit={(event) => event.preventDefault()}>
           <h2>Business Profile</h2>
 
           <label>
-            Business Name
+            Business Name <span className="required-mark">*</span>
             <input
               value={state.business.name}
               onChange={(event) => updateBusinessField('name', event.target.value)}
               maxLength={200}
+              required
             />
           </label>
 
           <label>
-            Email
+            Business Email <span className="required-mark">*</span>
             <input
               value={state.business.email}
               onChange={(event) => updateBusinessField('email', event.target.value)}
               maxLength={200}
+              required
             />
           </label>
 
@@ -211,7 +621,9 @@ function App() {
                 void updateAndSave({
                   ...state,
                   business: sanitizeBusinessProfile({ ...state.business, currency }),
-                  invoice: sanitizeInvoiceDraft({ ...state.invoice, currency }),
+                  invoices: state.invoices.map((invoice) =>
+                    sanitizeInvoiceRecord({ ...invoice, currency }),
+                  ),
                 })
               }}
             >
@@ -225,21 +637,53 @@ function App() {
 
           <h2>Invoice</h2>
 
+          <div className="form-actions">
+            <button type="button" onClick={createInvoice}>
+              New Invoice
+            </button>
+            <button type="button" onClick={duplicateInvoice}>
+              Duplicate
+            </button>
+            <button type="button" onClick={deleteInvoice}>
+              Delete
+            </button>
+            <button
+              type="button"
+              onClick={() => updateInvoiceRecord((invoice) => ({ ...invoice, manualStatus: 'Sent' }))}
+            >
+              Mark Sent
+            </button>
+            <button type="button" className="secondary" onClick={() => startPrint({ kind: 'invoice', id: activeInvoice.id })}>
+              Save Invoice PDF
+            </button>
+          </div>
+
           <label>
             Invoice Number
             <input
-              value={state.invoice.number}
+              value={activeInvoice.number}
               onChange={(event) => updateInvoiceField('number', event.target.value)}
               maxLength={50}
             />
           </label>
 
           <label>
-            Customer Name
+            Customer Name <span className="required-mark">*</span>
             <input
-              value={state.invoice.customerName}
+              value={activeInvoice.customerName}
               onChange={(event) => updateInvoiceField('customerName', event.target.value)}
               maxLength={200}
+              required
+            />
+          </label>
+
+          <label>
+            Customer Email <span className="required-mark">*</span>
+            <input
+              value={activeInvoice.customerEmail}
+              onChange={(event) => updateInvoiceField('customerEmail', event.target.value)}
+              maxLength={200}
+              required
             />
           </label>
 
@@ -247,44 +691,56 @@ function App() {
             Due Date
             <input
               type="date"
-              value={state.invoice.dueDate}
+              value={activeInvoice.dueDate}
               onChange={(event) => updateInvoiceField('dueDate', event.target.value)}
             />
           </label>
 
           <div className="line-items">
             <div className="line-items-head">
-              <h3>Line Items</h3>
+              <h3>Product Items</h3>
               <button type="button" onClick={addLine}>
                 Add Line
               </button>
             </div>
 
-            {state.invoice.lines.map((line) => (
+            <div className="line-grid-labels" aria-hidden="true">
+              <span>Product name</span>
+              <span>Quantity</span>
+              <span>Amount</span>
+              <span></span>
+            </div>
+
+            {activeInvoice.lines.map((line) => (
               <div key={line.id} className="line-row">
                 <input
-                  aria-label="Description"
-                  placeholder="Description"
+                  aria-label="Product Item"
+                  placeholder="Product name"
+                  list="product-item-suggestions"
                   value={line.description}
                   onChange={(event) => updateLine(line.id, 'description', event.target.value)}
                   maxLength={500}
                 />
                 <input
-                  aria-label="Quantity"
+                  aria-label="Product Quantity"
                   type="number"
+                  placeholder="Quantity"
                   min="0"
                   max="1000000"
                   step="0.01"
-                  value={line.quantity}
-                  onChange={(event) => updateLine(line.id, 'quantity', event.target.value)}
+                  value={lineDrafts[line.id]?.quantity ?? (line.quantity === 0 ? '' : String(line.quantity))}
+                  onChange={(event) => setLineDraft(line.id, 'quantity', event.target.value)}
+                  onBlur={() => commitLineDraft(line.id, 'quantity')}
                 />
                 <input
-                  aria-label="Unit Price"
+                  aria-label="Amount"
                   type="number"
+                  placeholder="Amount"
                   min="0"
                   step="0.01"
-                  value={line.unitPriceMinor / 100}
-                  onChange={(event) => updateLine(line.id, 'unitPriceMinor', event.target.value)}
+                  value={lineDrafts[line.id]?.amount ?? (line.unitPriceMinor === 0 ? '' : String(line.unitPriceMinor / 100))}
+                  onChange={(event) => setLineDraft(line.id, 'amount', event.target.value)}
+                  onBlur={() => commitLineDraft(line.id, 'amount')}
                 />
                 <button type="button" onClick={() => removeLine(line.id)}>
                   Remove
@@ -293,19 +749,90 @@ function App() {
             ))}
           </div>
 
+          <datalist id="product-item-suggestions">
+            {productSuggestions.map((item) => (
+              <option key={item} value={item} />
+            ))}
+          </datalist>
+
           <label>
             Notes
             <textarea
-              value={state.invoice.notes}
+              value={activeInvoice.notes}
               onChange={(event) => updateInvoiceField('notes', event.target.value)}
               maxLength={2000}
             />
           </label>
+
+          <h3>Record Payment</h3>
+          <div className="payment-presets">
+            <button
+              type="button"
+              className={paymentIntent === 'deposit' ? 'secondary active-choice' : 'secondary'}
+              onClick={() => setPaymentPreset('deposit')}
+            >
+              Deposit
+            </button>
+            <button
+              type="button"
+              className={paymentIntent === 'full' ? 'secondary active-choice' : 'secondary'}
+              onClick={() => setPaymentPreset('full')}
+            >
+              Full Payment
+            </button>
+            <p>
+              Balance due: <strong>{formatMoney(totals.balanceDueMinor, activeInvoice.currency)}</strong>
+            </p>
+          </div>
+          <div className="payment-grid">
+            <label>
+              Amount
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={paymentAmountInput}
+                onChange={(event) => setPaymentAmountInput(event.target.value)}
+              />
+            </label>
+            <label>
+              Date
+              <input
+                type="date"
+                value={paymentDate}
+                onChange={(event) => setPaymentDate(event.target.value)}
+              />
+            </label>
+            <label>
+              Method
+              <select
+                value={paymentMethod}
+                onChange={(event) => setPaymentMethod(event.target.value as PaymentRecord['method'])}
+              >
+                {PAYMENT_METHOD_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Reference
+              <input
+                value={paymentReference}
+                onChange={(event) => setPaymentReference(event.target.value)}
+                maxLength={200}
+              />
+            </label>
+          </div>
+          <button type="button" onClick={recordPayment}>
+            Record Payment + Receipt
+          </button>
         </form>
 
         <aside className="panel preview">
           <div className="fraud-banner" role="status">
-            This document was created by the sender, not by BillMe. BillMe does not verify businesses or process payments. Confirm payment details directly with the business before paying.
+            This document was created by the sender, not by Recbill. Recbill does not verify businesses or process payments. Confirm payment details directly with the business before paying.
           </div>
 
           <h2>Preview</h2>
@@ -313,38 +840,264 @@ function App() {
             <strong>From:</strong> {state.business.name || 'Business name'}
           </p>
           <p>
-            <strong>To:</strong> {state.invoice.customerName || 'Customer name'}
+            <strong>To:</strong> {activeInvoice.customerName || 'Customer name'}
           </p>
           <p>
-            <strong>Invoice:</strong> {state.invoice.number}
+            <strong>Invoice:</strong> {activeInvoice.number}
           </p>
           <p>
-            <strong>Status:</strong> {totals.balanceDueMinor > 0 ? 'Unpaid' : 'Paid'}
+            <strong>Status:</strong> {getInvoiceStatus(activeInvoice)}
           </p>
 
           <div className="totals">
             <div>
               <span>Subtotal</span>
-              <strong>{formatMoney(totals.subtotalMinor, state.invoice.currency)}</strong>
+              <strong>{formatMoney(totals.subtotalMinor, activeInvoice.currency)}</strong>
             </div>
             <div>
               <span>Discount</span>
-              <strong>-{formatMoney(totals.discountMinor, state.invoice.currency)}</strong>
+              <strong>-{formatMoney(totals.discountMinor, activeInvoice.currency)}</strong>
             </div>
             <div>
               <span>Tax</span>
-              <strong>{formatMoney(totals.taxMinor, state.invoice.currency)}</strong>
+              <strong>{formatMoney(totals.taxMinor, activeInvoice.currency)}</strong>
             </div>
             <div>
               <span>Total</span>
-              <strong>{formatMoney(totals.totalMinor, state.invoice.currency)}</strong>
+              <strong>{formatMoney(totals.totalMinor, activeInvoice.currency)}</strong>
             </div>
             <div>
               <span>Balance Due</span>
-              <strong>{formatMoney(totals.balanceDueMinor, state.invoice.currency)}</strong>
+              <strong>{formatMoney(totals.balanceDueMinor, activeInvoice.currency)}</strong>
             </div>
           </div>
         </aside>
+      </section>
+
+      <section className="dashboard panel">
+        <h2>Dashboard</h2>
+        <div className="summary-grid">
+          <article>
+            <h3>Outstanding</h3>
+            <p>{formatMoney(summary.outstandingMinor, state.business.currency)}</p>
+          </article>
+          <article>
+            <h3>Overdue</h3>
+            <p>{formatMoney(summary.overdueMinor, state.business.currency)}</p>
+          </article>
+          <article>
+            <h3>Paid This Month</h3>
+            <p>{formatMoney(summary.paidThisMonthMinor, state.business.currency)}</p>
+          </article>
+        </div>
+
+        <div className="filters-grid">
+          <input
+            placeholder="Search by invoice or customer"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+          <select
+            value={statusFilter}
+            onChange={(event) => setStatusFilter(event.target.value as 'All' | InvoiceStatus)}
+          >
+            <option value="All">All Statuses</option>
+            <option value="Draft">Draft</option>
+            <option value="Sent">Sent</option>
+            <option value="Partially Paid">Partially Paid</option>
+            <option value="Paid">Paid</option>
+            <option value="Overdue">Overdue</option>
+          </select>
+          <input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} />
+          <input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} />
+        </div>
+
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Number</th>
+                <th>Customer</th>
+                <th>Status</th>
+                <th>Issue Date</th>
+                <th>Total</th>
+                <th>Balance</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredInvoices.map((invoice) => {
+                const invoiceTotals = calculateInvoiceTotals(invoice)
+                return (
+                  <tr key={invoice.id}>
+                    <td>{invoice.number}</td>
+                    <td>{invoice.customerName || 'N/A'}</td>
+                    <td>{getInvoiceStatus(invoice)}</td>
+                    <td>{invoice.issueDate}</td>
+                    <td>{formatMoney(invoiceTotals.totalMinor, invoice.currency)}</td>
+                    <td>{formatMoney(invoiceTotals.balanceDueMinor, invoice.currency)}</td>
+                    <td className="action-cell">
+                      <button
+                        type="button"
+                        onClick={() => openInvoiceForEditing(invoice.id)}
+                      >
+                        Open/Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => startPrint({ kind: 'invoice', id: invoice.id })}
+                      >
+                        PDF
+                      </button>
+                      <button
+                        type="button"
+                        className="danger"
+                        onClick={() => deleteInvoiceById(invoice.id)}
+                      >
+                        Delete
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        <p className="pdf-note">
+          Saved invoice records are editable here. PDF files are snapshots: open the invoice, update it, then save a new PDF.
+        </p>
+
+        <h3>Receipts</h3>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Receipt</th>
+                <th>Invoice</th>
+                <th>Date</th>
+                <th>Amount Paid</th>
+                <th>Balance Left</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {state.receipts.map((receipt) => (
+                <tr key={receipt.id}>
+                  <td>{receipt.number}</td>
+                  <td>{receipt.invoiceNumber}</td>
+                  <td>{receipt.paymentDate}</td>
+                  <td>{formatMoney(receipt.paidAmountMinor, receipt.currency)}</td>
+                  <td>{formatMoney(receipt.remainingBalanceMinor, receipt.currency)}</td>
+                  <td>
+                    <span className={receipt.remainingBalanceMinor <= 0 ? 'tag paid' : 'tag partial'}>
+                      {receipt.remainingBalanceMinor <= 0 ? 'PAID' : 'PARTIAL'}
+                    </span>
+                  </td>
+                  <td className="action-cell">
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => startPrint({ kind: 'receipt', id: receipt.id })}
+                    >
+                      Save PDF
+                    </button>
+                    <button
+                      type="button"
+                      className="danger"
+                      onClick={() => deleteReceiptById(receipt.id)}
+                    >
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {state.receipts.length > 0 ? (
+          <article className="receipt-card">
+            <header>
+              <h3>Latest Receipt</h3>
+              <span className={state.receipts[0].remainingBalanceMinor <= 0 ? 'stamp paid' : 'stamp partial'}>
+                {state.receipts[0].remainingBalanceMinor <= 0 ? 'PAID' : 'PARTIAL'}
+              </span>
+            </header>
+            <p>
+              <strong>{state.receipts[0].number}</strong> for invoice {state.receipts[0].invoiceNumber}
+            </p>
+            <p>
+              Paid: {formatMoney(state.receipts[0].paidAmountMinor, state.receipts[0].currency)} | Remaining:{' '}
+              {formatMoney(state.receipts[0].remainingBalanceMinor, state.receipts[0].currency)}
+            </p>
+          </article>
+        ) : null}
+      </section>
+
+      <section className="print-sheet" aria-hidden="true">
+        {printableInvoice ? (
+          <article>
+            <h1>Invoice {printableInvoice.number}</h1>
+            <p><strong>Business:</strong> {state.business.name || 'Business'}</p>
+            <p><strong>Customer:</strong> {printableInvoice.customerName || 'Customer'}</p>
+            <p><strong>Issue Date:</strong> {printableInvoice.issueDate}</p>
+            <p><strong>Due Date:</strong> {printableInvoice.dueDate}</p>
+
+            <table>
+              <thead>
+                <tr>
+                  <th>Description</th>
+                  <th>Qty</th>
+                  <th>Unit Price</th>
+                  <th>Line Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {printableInvoice.lines.map((line) => (
+                  <tr key={line.id}>
+                    <td>{line.description || '-'}</td>
+                    <td>{line.quantity}</td>
+                    <td>{formatMoney(line.unitPriceMinor, printableInvoice.currency)}</td>
+                    <td>{formatMoney(Math.round(line.quantity * line.unitPriceMinor), printableInvoice.currency)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="print-totals">
+              <p><strong>Subtotal:</strong> {formatMoney(calculateInvoiceTotals(printableInvoice).subtotalMinor, printableInvoice.currency)}</p>
+              <p><strong>Total:</strong> {formatMoney(calculateInvoiceTotals(printableInvoice).totalMinor, printableInvoice.currency)}</p>
+              <p><strong>Paid:</strong> {formatMoney(printableInvoice.amountPaidMinor, printableInvoice.currency)}</p>
+              <p><strong>Balance:</strong> {formatMoney(calculateInvoiceTotals(printableInvoice).balanceDueMinor, printableInvoice.currency)}</p>
+            </div>
+          </article>
+        ) : null}
+
+        {printableReceipt ? (
+          <article>
+            <div className="print-receipt-header">
+              <h1>Receipt {printableReceipt.number}</h1>
+              <span className={printableReceipt.remainingBalanceMinor <= 0 ? 'stamp paid' : 'stamp partial'}>
+                {printableReceipt.remainingBalanceMinor <= 0 ? 'PAID' : 'PARTIAL'}
+              </span>
+            </div>
+            <p><strong>Linked Invoice:</strong> {printableReceipt.invoiceNumber}</p>
+            <p><strong>Payment Date:</strong> {printableReceipt.paymentDate}</p>
+            <p><strong>Payment Method:</strong> {printableReceipt.paymentMethod}</p>
+            <p><strong>Reference:</strong> {printableReceipt.reference || '-'}</p>
+            <p><strong>Business:</strong> {state.business.name || 'Business'}</p>
+            <p><strong>Customer:</strong> {printableReceiptInvoice?.customerName || 'Customer'}</p>
+
+            <div className="print-totals">
+              <p><strong>Amount Paid:</strong> {formatMoney(printableReceipt.paidAmountMinor, printableReceipt.currency)}</p>
+              <p><strong>Cumulative Paid:</strong> {formatMoney(printableReceipt.cumulativePaidMinor, printableReceipt.currency)}</p>
+              <p><strong>Remaining Balance:</strong> {formatMoney(printableReceipt.remainingBalanceMinor, printableReceipt.currency)}</p>
+            </div>
+          </article>
+        ) : null}
       </section>
     </main>
   )

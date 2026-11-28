@@ -19,7 +19,7 @@ export const DEFAULT_BUSINESS_PROFILE: BusinessProfile = {
   phone: '',
   website: '',
   taxId: '',
-  currency: 'USD',
+  currency: 'NGN',
   defaultTaxRatePercent: 0,
   paymentTermsDays: 14,
   paymentInstructions: '',

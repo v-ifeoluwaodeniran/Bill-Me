@@ -1,4 +1,4 @@
-const CACHE_NAME = 'billme-v1'
+const CACHE_NAME = 'recbill-v1'
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest']
 
 self.addEventListener('install', (event) => {

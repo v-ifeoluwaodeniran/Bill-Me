@@ -1,5 +1,14 @@
 import { DEFAULT_BUSINESS_PROFILE, ISO_4217_ALLOW_LIST } from '../config'
-import type { AppState, BusinessProfile, CurrencyCode, InvoiceDraft, InvoiceLine } from '../types'
+import type {
+  AppState,
+  BusinessProfile,
+  CurrencyCode,
+  InvoiceDraft,
+  InvoiceLine,
+  InvoiceRecord,
+  PaymentRecord,
+  ReceiptRecord,
+} from '../types'
 
 const toSafeString = (value: unknown, maxLen: number): string => {
   if (typeof value !== 'string') {
@@ -36,6 +45,10 @@ const addDaysIso = (iso: string, days: number): string => {
   return `${y}-${m}-${d}`
 }
 
+export const nowIso = (): string => {
+  return new Date().toISOString()
+}
+
 const safeDate = (value: unknown, fallback: string): string => {
   const text = toSafeString(value, 20)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
@@ -66,7 +79,7 @@ export const clampCurrency = (value: unknown): CurrencyCode => {
   if (ISO_4217_ALLOW_LIST.includes(candidate)) {
     return candidate
   }
-  return 'USD'
+  return 'NGN'
 }
 
 export const sanitizeBusinessProfile = (
@@ -115,6 +128,170 @@ export const blankInvoice = (currency: CurrencyCode): InvoiceDraft => {
     notes: '',
     terms: '',
     amountPaidMinor: 0,
+  }
+}
+
+export const invoiceNumberFromSeq = (prefix: string, sequence: number): string => {
+  return `${prefix}${String(Math.max(1, sequence)).padStart(4, '0')}`
+}
+
+export const receiptNumberFromSeq = (prefix: string, sequence: number): string => {
+  return `${prefix}${String(Math.max(1, sequence)).padStart(4, '0')}`
+}
+
+const sanitizePayment = (payment: Partial<PaymentRecord> | undefined): PaymentRecord => {
+  return {
+    id: toSafeString(payment?.id, 100) || crypto.randomUUID(),
+    paymentDate: safeDate(payment?.paymentDate, todayIso()),
+    method:
+      payment?.method === 'cash' ||
+      payment?.method === 'bank_transfer' ||
+      payment?.method === 'card' ||
+      payment?.method === 'mobile_money' ||
+      payment?.method === 'other'
+        ? payment.method
+        : 'other',
+    amountMinor: Math.round(clampNumber(payment?.amountMinor, 0, 1_000_000_000_000)),
+    reference: toSafeString(payment?.reference, 200),
+  }
+}
+
+export const sanitizeInvoiceRecord = (
+  invoice: Partial<InvoiceRecord> | undefined,
+): InvoiceRecord => {
+  const draft = sanitizeInvoiceDraft(invoice)
+  const payments = Array.isArray(invoice?.payments)
+    ? invoice.payments.slice(0, 100).map((payment) => sanitizePayment(payment))
+    : []
+
+  return {
+    ...draft,
+    createdAt: toSafeString(invoice?.createdAt, 40) || nowIso(),
+    updatedAt: toSafeString(invoice?.updatedAt, 40) || nowIso(),
+    payments,
+    manualStatus:
+      invoice?.manualStatus === 'Draft' || invoice?.manualStatus === 'Sent'
+        ? invoice.manualStatus
+        : 'Draft',
+  }
+}
+
+export const sanitizeReceiptRecord = (
+  receipt: Partial<ReceiptRecord> | undefined,
+): ReceiptRecord => {
+  return {
+    id: toSafeString(receipt?.id, 100) || crypto.randomUUID(),
+    number: toSafeString(receipt?.number, 50) || 'RCT-0001',
+    invoiceId: toSafeString(receipt?.invoiceId, 100),
+    invoiceNumber: toSafeString(receipt?.invoiceNumber, 50),
+    currency: clampCurrency(receipt?.currency),
+    paymentId: toSafeString(receipt?.paymentId, 100),
+    paymentDate: safeDate(receipt?.paymentDate, todayIso()),
+    paymentMethod:
+      receipt?.paymentMethod === 'cash' ||
+      receipt?.paymentMethod === 'bank_transfer' ||
+      receipt?.paymentMethod === 'card' ||
+      receipt?.paymentMethod === 'mobile_money' ||
+      receipt?.paymentMethod === 'other'
+        ? receipt.paymentMethod
+        : 'other',
+    paidAmountMinor: Math.round(clampNumber(receipt?.paidAmountMinor, 0, 1_000_000_000_000)),
+    cumulativePaidMinor: Math.round(
+      clampNumber(receipt?.cumulativePaidMinor, 0, 1_000_000_000_000),
+    ),
+    remainingBalanceMinor: Math.round(
+      clampNumber(receipt?.remainingBalanceMinor, 0, 1_000_000_000_000),
+    ),
+    reference: toSafeString(receipt?.reference, 200),
+    createdAt: toSafeString(receipt?.createdAt, 40) || nowIso(),
+  }
+}
+
+const legacyToModernState = (legacy: {
+  business?: BusinessProfile
+  invoice?: InvoiceDraft
+  hasSeenNotice?: boolean
+}): AppState => {
+  const business = sanitizeBusinessProfile(legacy.business)
+  const invoice = sanitizeInvoiceRecord({
+    ...legacy.invoice,
+    number:
+      legacy.invoice?.number || invoiceNumberFromSeq(business.invoicePrefix, 1),
+  })
+
+  return {
+    business,
+    invoices: [invoice],
+    receipts: [],
+    activeInvoiceId: invoice.id,
+    nextInvoiceSeq: 2,
+    nextReceiptSeq: 1,
+    hasSeenNotice: Boolean(legacy.hasSeenNotice),
+  }
+}
+
+export const createInitialState = (business: BusinessProfile): AppState => {
+  const invoice = sanitizeInvoiceRecord({
+    ...blankInvoice(business.currency),
+    number: invoiceNumberFromSeq(business.invoicePrefix, 1),
+  })
+
+  return {
+    business,
+    invoices: [invoice],
+    receipts: [],
+    activeInvoiceId: invoice.id,
+    nextInvoiceSeq: 2,
+    nextReceiptSeq: 1,
+    hasSeenNotice: false,
+  }
+}
+
+export const sanitizeAppState = (raw: unknown): AppState => {
+  if (!raw || typeof raw !== 'object') {
+    return createInitialState(sanitizeBusinessProfile(undefined))
+  }
+
+  const candidate = raw as Partial<AppState> & {
+    invoice?: InvoiceDraft
+  }
+
+  if (candidate.invoice) {
+    return legacyToModernState(candidate)
+  }
+
+  const business = sanitizeBusinessProfile(candidate.business)
+  const invoices = Array.isArray(candidate.invoices)
+    ? candidate.invoices.map((invoice) => sanitizeInvoiceRecord(invoice)).slice(0, 500)
+    : []
+  const safeInvoices = invoices.length > 0 ? invoices : [
+    sanitizeInvoiceRecord({
+      ...blankInvoice(business.currency),
+      number: invoiceNumberFromSeq(business.invoicePrefix, 1),
+    }),
+  ]
+  const activeInvoiceId = toSafeString(candidate.activeInvoiceId, 100)
+  const activeId = safeInvoices.some((invoice) => invoice.id === activeInvoiceId)
+    ? activeInvoiceId
+    : safeInvoices[0].id
+  const receipts = Array.isArray(candidate.receipts)
+    ? candidate.receipts.map((receipt) => sanitizeReceiptRecord(receipt)).slice(0, 2000)
+    : []
+
+  return {
+    business,
+    invoices: safeInvoices,
+    receipts,
+    activeInvoiceId: activeId,
+    nextInvoiceSeq: Math.max(
+      1,
+      Math.round(clampNumber(candidate.nextInvoiceSeq, 1, 1_000_000)),
+    ),
+    nextReceiptSeq: Math.max(
+      1,
+      Math.round(clampNumber(candidate.nextReceiptSeq, 1, 1_000_000)),
+    ),
+    hasSeenNotice: Boolean(candidate.hasSeenNotice),
   }
 }
 
