@@ -169,6 +169,8 @@ exported files, browser history, recipients' copies, or OS backups.
 Tests cover integer math/rounding, validation boundaries, canonicalization,
 signing and tamper detection, bounded hash decompression, encryption, and CSV
 escaping. They do not constitute an independent security audit.
+Downloads are re-wrapped as inert `application/octet-stream` attachments rather
+than navigable HTML, including when the input is already a Blob.
 
 ## Dependencies and justification
 

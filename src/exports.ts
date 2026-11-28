@@ -7,7 +7,8 @@ import documentFont from './assets/document-font.ttf?inline'
 import { rasterInfo } from './logo'
 
 export function downloadFile(name: string, content: string | Blob, type = 'application/json') {
-  const blob = content instanceof Blob ? content : new Blob([content], { type })
+  if (!['application/json', 'text/csv;charset=utf-8', 'application/pdf'].includes(type)) throw new Error('Invalid export type')
+  const blob = new Blob([content], { type: 'application/octet-stream' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
