@@ -52,12 +52,13 @@ const PAYMENT_METHOD_OPTIONS: Array<{
 ]
 
 function App() {
+  const baseUrl = import.meta.env.BASE_URL
   const logoCandidates = [
-    '/recbill-logo.png',
-    '/recbill-logo.webp',
-    '/recbill-logo.jpg',
-    '/logo.png',
-    '/logo.jpg',
+    `${baseUrl}recbill-logo.png`,
+    `${baseUrl}recbill-logo.webp`,
+    `${baseUrl}recbill-logo.jpg`,
+    `${baseUrl}logo.png`,
+    `${baseUrl}logo.jpg`,
   ]
   const [state, setState] = useState<AppState>(createInitialState(DEFAULT_BUSINESS_PROFILE))
   const [isSaving, setIsSaving] = useState(false)
@@ -573,6 +574,9 @@ function App() {
             src={logoCandidates[logoIndex]}
             alt="Recbill logo"
             className="brand-logo"
+            loading="eager"
+            fetchPriority="high"
+            decoding="async"
             onError={(event) => {
               if (logoIndex < logoCandidates.length - 1) {
                 setLogoIndex((prev) => prev + 1)
