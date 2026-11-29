@@ -137,6 +137,14 @@ function App() {
     return calculateInvoiceTotals(activeInvoice)
   }, [activeInvoice])
 
+  const getSuggestedPaymentAmount = (
+    balanceDueMinor: number,
+    intent: 'deposit' | 'full' | null,
+  ): string => {
+    const divisor = intent === 'deposit' ? 200 : 100
+    return (balanceDueMinor / divisor).toFixed(2)
+  }
+
   const updateAndSave = async (next: AppState): Promise<void> => {
     setState(next)
     setIsSaving(true)
@@ -170,6 +178,12 @@ function App() {
         updatedAt: nowIso(),
       }
     })
+
+    const updatedActiveInvoice =
+      nextInvoices.find((invoice) => invoice.id === activeInvoice.id) || activeInvoice
+    const updatedTotals = calculateInvoiceTotals(updatedActiveInvoice)
+    setPaymentAmountInput(getSuggestedPaymentAmount(updatedTotals.balanceDueMinor, paymentIntent))
+
     const next = { ...state, invoices: nextInvoices }
     void updateAndSave(next)
   }
@@ -522,13 +536,7 @@ function App() {
   const setPaymentPreset = (preset: 'deposit' | 'full'): void => {
     setPaymentIntent(preset)
     setFormError(null)
-
-    if (preset === 'full') {
-      setPaymentAmountInput((totals.balanceDueMinor / 100).toFixed(2))
-      return
-    }
-
-    setPaymentAmountInput('')
+    setPaymentAmountInput(getSuggestedPaymentAmount(totals.balanceDueMinor, preset))
   }
 
   return (
