@@ -584,7 +584,7 @@ function App() {
           />
         </div>
         <div className="status-pill" aria-live="polite">
-          {isSaving ? 'Saving...' : 'Saved locally'}
+          {isSaving ? 'Saving...' : 'Saved in this browser only'}
         </div>
       </header>
 
