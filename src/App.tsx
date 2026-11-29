@@ -52,6 +52,13 @@ const PAYMENT_METHOD_OPTIONS: Array<{
 ]
 
 function App() {
+  const logoCandidates = [
+    '/recbill-logo.png',
+    '/recbill-logo.webp',
+    '/recbill-logo.jpg',
+    '/logo.png',
+    '/logo.jpg',
+  ]
   const [state, setState] = useState<AppState>(createInitialState(DEFAULT_BUSINESS_PROFILE))
   const [isSaving, setIsSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -71,6 +78,7 @@ function App() {
     | { kind: 'receipt'; id: string }
     | null
   >(null)
+  const [logoIndex, setLogoIndex] = useState(0)
 
   const productSuggestions = useMemo(() => {
     const names = new Set<string>()
@@ -380,10 +388,9 @@ function App() {
     if (
       state.business.name.trim().length === 0 ||
       state.business.email.trim().length === 0 ||
-      activeInvoice.customerName.trim().length === 0 ||
-      activeInvoice.customerEmail.trim().length === 0
+      activeInvoice.customerName.trim().length === 0
     ) {
-      setFormError('Business name, business email, customer name, and customer email are required.')
+      setFormError('Business name, business email, and customer name are required.')
       return
     }
 
@@ -564,17 +571,17 @@ function App() {
       <header className="topbar">
         <div className="brand">
           <img
-            src="/recbill-logo.png"
+            src={logoCandidates[logoIndex]}
             alt="Recbill logo"
             className="brand-logo"
             onError={(event) => {
+              if (logoIndex < logoCandidates.length - 1) {
+                setLogoIndex((prev) => prev + 1)
+                return
+              }
               event.currentTarget.style.display = 'none'
             }}
           />
-          <div>
-            <h1>Recbill</h1>
-            <p className="subtitle">Local-only invoice builder with secure defaults.</p>
-          </div>
         </div>
         <div className="status-pill" aria-live="polite">
           {isSaving ? 'Saving...' : 'Saved locally'}
@@ -688,12 +695,11 @@ function App() {
           </label>
 
           <label>
-            Customer Email <span className="required-mark">*</span>
+            Customer Email
             <input
               value={activeInvoice.customerEmail}
               onChange={(event) => updateInvoiceField('customerEmail', event.target.value)}
               maxLength={200}
-              required
             />
           </label>
 
