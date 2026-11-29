@@ -387,10 +387,9 @@ function App() {
 
     if (
       state.business.name.trim().length === 0 ||
-      state.business.email.trim().length === 0 ||
       activeInvoice.customerName.trim().length === 0
     ) {
-      setFormError('Business name, business email, and customer name are required.')
+      setFormError('Business name and customer name are required.')
       return
     }
 
@@ -620,12 +619,11 @@ function App() {
           </label>
 
           <label>
-            Business Email <span className="required-mark">*</span>
+            Business Email
             <input
               value={state.business.email}
               onChange={(event) => updateBusinessField('email', event.target.value)}
               maxLength={200}
-              required
             />
           </label>
 

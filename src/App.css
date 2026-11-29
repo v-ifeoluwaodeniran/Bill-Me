@@ -582,6 +582,17 @@ th {
     font-size: 0.82rem;
     padding: 0.38rem 0.48rem;
   }
+
+  .table-wrap table {
+    min-width: 760px;
+  }
+
+  .action-cell {
+    white-space: normal;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    min-width: 190px;
+  }
 }
 
 @media print {

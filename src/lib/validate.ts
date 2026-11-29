@@ -17,6 +17,13 @@ const toSafeString = (value: unknown, maxLen: number): string => {
   return value.trim().slice(0, maxLen)
 }
 
+const toSafeStringPreserveWhitespace = (value: unknown, maxLen: number): string => {
+  if (typeof value !== 'string') {
+    return ''
+  }
+  return value.slice(0, maxLen)
+}
+
 const clampNumber = (value: unknown, min: number, max: number): number => {
   const numeric = typeof value === 'number' ? value : Number(value)
   if (!Number.isFinite(numeric)) {
@@ -67,7 +74,7 @@ const safeDate = (value: unknown, fallback: string): string => {
 const sanitizeLine = (line: Partial<InvoiceLine> | undefined): InvoiceLine => {
   return {
     id: toSafeString(line?.id, 100) || crypto.randomUUID(),
-    description: toSafeString(line?.description, 500),
+    description: toSafeStringPreserveWhitespace(line?.description, 500),
     quantity: clampNumber(line?.quantity, 0, 1_000_000),
     unitPriceMinor: Math.round(clampNumber(line?.unitPriceMinor, 0, 1_000_000_000_000)),
     taxPercent: clampNumber(line?.taxPercent ?? 0, 0, 100),
@@ -87,7 +94,7 @@ export const sanitizeBusinessProfile = (
 ): BusinessProfile => {
   return {
     ...DEFAULT_BUSINESS_PROFILE,
-    name: toSafeString(business?.name, 200),
+    name: toSafeStringPreserveWhitespace(business?.name, 200),
     address: toSafeString(business?.address, 500),
     email: toSafeString(business?.email, 200),
     phone: toSafeString(business?.phone, 200),
