@@ -876,11 +876,12 @@ function App() {
           <input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} />
         </div>
 
+        <h3>Invoices</h3>
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Number</th>
+                <th>Invoice</th>
                 <th>Customer</th>
                 <th>Status</th>
                 <th>Issue Date</th>
