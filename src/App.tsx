@@ -471,7 +471,7 @@ function App() {
       receipts: [receipt, ...state.receipts],
       nextReceiptSeq: state.nextReceiptSeq + 1,
     }
-    setPaymentAmountInput('0')
+    setPaymentAmountInput('')
     setPaymentReference('')
     setPaymentIntent(null)
     void updateAndSave(next)
@@ -538,6 +538,11 @@ function App() {
     setFormError(null)
     setPaymentAmountInput(getSuggestedPaymentAmount(totals.balanceDueMinor, preset))
   }
+
+  const paymentAmountDisplay =
+    paymentAmountInput.trim().length > 0
+      ? paymentAmountInput
+      : getSuggestedPaymentAmount(totals.balanceDueMinor, paymentIntent)
 
   return (
     <main className="layout theme-tech-neon">
@@ -782,7 +787,7 @@ function App() {
                 type="number"
                 min="0"
                 step="0.01"
-                value={paymentAmountInput}
+                value={paymentAmountDisplay}
                 onChange={(event) => setPaymentAmountInput(event.target.value)}
               />
             </label>
