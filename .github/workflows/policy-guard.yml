@@ -1,0 +1,54 @@
+name: Policy Guard
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  enforce:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Enforce approved workflow actions
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          approved='^(actions/checkout@v5|actions/setup-node@v5|actions/configure-pages@v5|actions/upload-pages-artifact@v4|actions/deploy-pages@v4)$'
+          failures=0
+
+          while IFS= read -r line; do
+            action_ref="$(echo "$line" | sed -E 's/.*uses:[[:space:]]*([^[:space:]]+).*/\1/')"
+
+            if [[ "$action_ref" =~ ^\./ ]]; then
+              continue
+            fi
+
+            if [[ ! "$action_ref" =~ $approved ]]; then
+              echo "Disallowed action detected: $action_ref"
+              failures=1
+            fi
+          done < <(grep -RhnE '^[[:space:]]*uses:[[:space:]]*[^[:space:]]+' .github/workflows/*.yml)
+
+          if [[ "$failures" -ne 0 ]]; then
+            echo "One or more workflow actions are not in the approved allowlist."
+            exit 1
+          fi
+
+      - name: Block external URLs in app and workflow files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          matches="$(grep -RIhnE 'https?://' src public index.html .github/workflows/*.yml | grep -vE 'www\.w3\.org/2000/svg|www\.w3\.org/1999/xlink' || true)"
+
+          if [[ -n "$matches" ]]; then
+            echo "$matches"
+            echo "External URL(s) found. Policy blocks third-party endpoints in app/workflow files."
+            exit 1
+          fi
