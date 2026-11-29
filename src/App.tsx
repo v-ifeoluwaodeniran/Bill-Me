@@ -481,41 +481,6 @@ function App() {
     })
   }, [state.invoices, search, statusFilter, dateFrom, dateTo])
 
-  const summary = useMemo(() => {
-    const now = new Date()
-    const month = now.getUTCMonth()
-    const year = now.getUTCFullYear()
-
-    let outstandingMinor = 0
-    let overdueMinor = 0
-    let paidThisMonthMinor = 0
-
-    for (const invoice of state.invoices) {
-      const invoiceTotals = calculateInvoiceTotals(invoice)
-      const status = getInvoiceStatus(invoice)
-      outstandingMinor += invoiceTotals.balanceDueMinor
-      if (status === 'Overdue') {
-        overdueMinor += invoiceTotals.balanceDueMinor
-      }
-
-      for (const payment of invoice.payments) {
-        const paidDate = new Date(`${payment.paymentDate}T00:00:00Z`)
-        if (
-          paidDate.getUTCMonth() === month &&
-          paidDate.getUTCFullYear() === year
-        ) {
-          paidThisMonthMinor += payment.amountMinor
-        }
-      }
-    }
-
-    return {
-      outstandingMinor,
-      overdueMinor,
-      paidThisMonthMinor,
-    }
-  }, [state.invoices])
-
   const printableInvoice = useMemo(() => {
     if (!printTarget || printTarget.kind !== 'invoice') {
       return null
@@ -654,7 +619,7 @@ function App() {
             </select>
           </label>
 
-          <h2>Invoice</h2>
+          <h2 className="section-heading">Invoices</h2>
 
           <div className="form-actions">
             <button type="button" onClick={createInvoice}>
@@ -849,10 +814,6 @@ function App() {
         </form>
 
         <aside className="panel preview">
-          <div className="fraud-banner" role="status">
-            This document was created by the sender, not by Recbill. Recbill does not verify businesses or process payments. Confirm payment details directly with the business before paying.
-          </div>
-
           <h2>Preview</h2>
           <p>
             <strong>From:</strong> {state.business.name || 'Business name'}
@@ -894,21 +855,6 @@ function App() {
 
       <section className="dashboard panel">
         <h2>Dashboard</h2>
-        <div className="summary-grid">
-          <article>
-            <h3>Outstanding</h3>
-            <p>{formatMoney(summary.outstandingMinor, state.business.currency)}</p>
-          </article>
-          <article>
-            <h3>Overdue</h3>
-            <p>{formatMoney(summary.overdueMinor, state.business.currency)}</p>
-          </article>
-          <article>
-            <h3>Paid This Month</h3>
-            <p>{formatMoney(summary.paidThisMonthMinor, state.business.currency)}</p>
-          </article>
-        </div>
-
         <div className="filters-grid">
           <input
             placeholder="Search by invoice or customer"

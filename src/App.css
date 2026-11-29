@@ -135,6 +135,12 @@ h1 {
   margin: 0.25rem 0;
 }
 
+.section-heading {
+  font-size: 1.35rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
 label {
   display: grid;
   gap: 0.35rem;
@@ -618,6 +624,8 @@ th {
   .print-sheet article {
     page-break-after: always;
     padding: 0.4in;
+    width: 100%;
+    box-sizing: border-box;
   }
 
   .print-sheet article:last-child {
@@ -631,6 +639,14 @@ th {
 
   .print-sheet p {
     margin: 0.15rem 0;
+  }
+
+  .print-sheet .print-receipt-header,
+  .print-sheet .print-receipt-header h1,
+  .print-sheet .print-receipt-header span,
+  .print-sheet p,
+  .print-sheet strong {
+    font-weight: 800;
   }
 
   .print-sheet table {
