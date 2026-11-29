@@ -562,9 +562,19 @@ function App() {
   return (
     <main className="layout theme-tech-neon">
       <header className="topbar">
-        <div>
-          <h1>Recbill</h1>
-          <p className="subtitle">Local-only invoice builder with secure defaults.</p>
+        <div className="brand">
+          <img
+            src="/recbill-logo.png"
+            alt="Recbill logo"
+            className="brand-logo"
+            onError={(event) => {
+              event.currentTarget.style.display = 'none'
+            }}
+          />
+          <div>
+            <h1>Recbill</h1>
+            <p className="subtitle">Local-only invoice builder with secure defaults.</p>
+          </div>
         </div>
         <div className="status-pill" aria-live="polite">
           {isSaving ? 'Saving...' : 'Saved locally'}
